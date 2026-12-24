@@ -22,7 +22,7 @@ class GRFPreToolHook:
         self.project = project.resolve()
         self.policy_sha256 = policy_sha256
         self.timeout = timeout
-        self.observations = []
+        self.observations: list[dict[str, object]] = []
         self._lock = Lock()
 
     def __call__(self, ctx: ToolCallHookContext) -> None:
@@ -31,6 +31,7 @@ class GRFPreToolHook:
         # mutates approved arguments. No cross-process or TOCTOU claim is made.
         with self._lock:
             allow = False
+            digest: str | None = None
             try:
                 request = json.dumps(
                     {"tool": ctx.tool_name, "input": ctx.tool_input},
@@ -67,15 +68,6 @@ class GRFPreToolHook:
                 if item["script_sha256"] != self.policy_sha256:
                     raise ValueError("Policy source mismatch")
                 decision = policy_result["decision"]
-                self.observations.append(
-                    {
-                        "decision": decision,
-                        "request_sha256": digest,
-                        "receipt_sha256": summary["sha256"],
-                        "receipt": data,
-                        "grf_returncode": checked.returncode,
-                    }
-                )
                 allow = (
                     decision == "allow"
                     and checked.returncode == 0
@@ -83,11 +75,50 @@ class GRFPreToolHook:
                     and summary["passed"] == data["passed"] == 1
                     and item["exit_code"] == 0
                 )
-            except Exception as exc:  # noqa: BLE001 - all ordinary failures must abort the hook
-                # CrewAI handles HookAborted explicitly; don't rely on arbitrary
-                # exceptions to block. Avoid printing request content or secrets.
+                failure = (
+                    checked.returncode == 1
+                    and summary["result"] == data["result"] == item["result"] == "FAIL"
+                    and summary["passed"] == data["passed"] == 0
+                    and type(item["exit_code"]) is int
+                    and item["exit_code"] != 0
+                    and "error" not in item and "error" not in data
+                )
+                if allow:
+                    findings = ("policy_allow", "policy_author", "pass")
+                elif failure and decision == "deny":
+                    findings = ("policy_deny", "policy_author", "fail")
+                elif failure and decision == "error":
+                    findings = ("policy_unavailable", "policy_availability", "hold")
+                else:
+                    raise ValueError("Inconsistent or unrecognized policy result")
                 self.observations.append(
-                    {"decision": "adapter_error", "error": type(exc).__name__}
+                    {
+                        "decision": decision,
+                        "finding": findings[0],
+                        "attribution": findings[1],
+                        "disposition": findings[2],
+                        "gate": "allow" if allow else "block",
+                        "request_sha256": digest,
+                        "receipt_sha256": summary["sha256"],
+                        "receipt": data,
+                        "grf_returncode": checked.returncode,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - all ordinary failures must abort the hook
+                # A runner/evidence failure is not a decision by the policy author.
+                # Do not print request content or secrets.
+                allow = False
+                self.observations.append(
+                    {
+                        "decision": "adapter_error",
+                        "finding": "policy_not_evaluated",
+                        "attribution": "runner_or_evidence",
+                        "disposition": "not_evaluated",
+                        "gate": "block",
+                        "request_sha256": digest,
+                        "receipt_sha256": None,
+                        "error": type(exc).__name__,
+                    }
                 )
             if not allow:
                 raise HookAborted(

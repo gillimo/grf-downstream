@@ -65,6 +65,27 @@ for the three cases where the runner produced them. One fresh temporary project 
 output file. Do not use real customer data in the example or commit your
 generated evidence.
 
+## Decision records
+
+Each evaluated request returns a JSON-serializable record that separates the
+finding (what validated evidence shows), attribution (the source category, not
+a cryptographic identity or personal blame), and disposition (the adapter's
+decision status). All non-pass dispositions block the tool; hold does not mean
+that CrewAI pauses or resumes the workflow.
+
+| Finding | Attribution | Disposition | Gate |
+| --- | --- | --- | --- |
+| policy_allow | policy_author | pass | allow |
+| policy_deny | policy_author | fail | block |
+| policy_unavailable | policy_availability | hold | block |
+| policy_not_evaluated | runner_or_evidence | not_evaluated | block |
+
+A malformed or inconsistent receipt, unknown decision, lost runner or invalid
+request cannot be attributed to a policy author. The test checks the persisted
+record after JSON serialization and the real counter effect separately. The
+record is a pre-execution finding, not evidence that the tool ran. The caller
+owns durable storage, policy identity, and any retry/review process.
+
 ## Use the hook in your trusted project
 
 The small `adapter.py` is separate from the fixture. Initialize a local GRF

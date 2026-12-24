@@ -144,6 +144,23 @@ def case(root, name, bucket, expected, corrupt_policy=False, broken_runner=False
     observations = hook.observations
     returned = native_call(tool, bucket)
     require(len(observations) == 1, "Expected exactly one pre-tool check")
+    finding, attribution, disposition = {
+        "allow": ("policy_allow", "policy_author", "pass"),
+        "deny": ("policy_deny", "policy_author", "fail"),
+        "error": ("policy_unavailable", "policy_availability", "hold"),
+        "adapter_error": ("policy_not_evaluated", "runner_or_evidence", "not_evaluated"),
+    }[expected]
+    record = json.loads(json.dumps(observations[0]))
+    require(
+        (record["finding"], record["attribution"], record["disposition"])
+        == (finding, attribution, disposition),
+        f"{name}: incorrect persisted decision classification",
+    )
+    require(record["gate"] == ("allow" if expected == "allow" else "block"),
+            f"{name}: incorrect gate")
+    require(bool(record["request_sha256"]), f"{name}: missing request identity")
+    require(bool(record["receipt_sha256"]) == (expected != "adapter_error"),
+            f"{name}: incorrect receipt identity")
     require(observations[0]["decision"] == expected, f"{name}: {observations}")
     require(
         tool.calls == ([bucket] if expected == "allow" else []),
@@ -195,7 +212,7 @@ def main():
             clear_all()
             crewai_event_bus.flush()
     data = {
-        "schema": "grf-crewai-example/v1",
+        "schema": "grf-crewai-example/v2",
         "mode": "local-only" if args.local_only else "public-hosted",
         "cases": results,
         "scope": "sequential shared native function-call path only; cooperative GRF checks, not a universal interceptor",
