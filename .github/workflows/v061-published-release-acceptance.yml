@@ -1,0 +1,112 @@
+name: Published v0.6.1 release acceptance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/v061-published-release-acceptance.yml'
+permissions:
+  contents: read
+jobs:
+  verified-release-local:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download and verify exact published bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://github.com/gillimo/grf-downstream/releases/download/v0.6.1
+          work="$RUNNER_TEMP/grf-v061-published-release"
+          mkdir "$work"
+          cd "$work"
+          curl -fLsS --max-time 60 -o grf-client-0.6.1.zip "$base/grf-client-0.6.1.zip"
+          curl -fLsS --max-time 60 -o grf-client-0.6.1.zip.sha256 "$base/grf-client-0.6.1.zip.sha256"
+          echo 'ef3310cd6795d44f557b28871b66fb92806bccd6e6e0ac3f7ef0d0933dbda1f2  grf-client-0.6.1.zip' | sha256sum -c -
+          echo 'a95f2909d15a0a80eb2a0ff99c1df4a108778633ab7af13c185810f83adbaf49  grf-client-0.6.1.zip.sha256' | sha256sum -c -
+          sha256sum -c grf-client-0.6.1.zip.sha256
+          python -m zipfile -e grf-client-0.6.1.zip release
+          python -m venv --without-pip venv
+          cd release
+          "$work/venv/bin/python" --version
+          "$work/venv/bin/python" verify_release.py
+          "$work/venv/bin/python" - <<'PY'
+          import json
+          from pathlib import Path
+          m=json.loads(Path('MANIFEST.json').read_text())
+          assert m['version']=='0.6.1' and len(m['files'])==21
+          print('Released manifest: 21/21, v0.6.1')
+          PY
+      - name: Run documented local-only first-user workflow and verify actual effects
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/grf-v061-published-release"
+          py="$work/venv/bin/python"
+          cd "$work/release"
+          "$py" grf_starter.py init first-user --intent 'Verify a simple synthetic sum function' > "$work/init.json"
+          cd first-user
+          "$py" grf.py session sign-in --task 'Implement a simple synthetic sum and verify its result' > "$work/sign-in.json"
+          if "$py" grf.py check > "$work/initial.json"; then
+            echo 'FAIL: deliberately failing starter accepted'; exit 1
+          else
+            test "$?" -eq 1
+          fi
+          cat > app.py <<'PY'
+          def add(a,b):
+              return a+b
+          PY
+          cat > checks/acceptance.py <<'PY'
+          from pathlib import Path
+          import runpy
+          root=Path(__file__).resolve().parent.parent
+          app=runpy.run_path(str(root/'app.py'))
+          assert app['add'](2,3)==5
+          assert app['add'](-4,4)==0
+          print('PASS: synthetic addition cases 2/2')
+          PY
+          "$py" grf.py check > "$work/accepted.json"
+          mkdir evidence
+          printf '%s\n' '{"synthetic":"addition","expected":[5,0]}' > evidence/result.json
+          "$py" grf.py session complete --summary 'Synthetic addition behavior verified by project acceptance checks' --evidence evidence/result.json > "$work/complete.json"
+          "$py" grf.py session sign-out > "$work/sign-out.json"
+          "$py" - "$work" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          w=Path(sys.argv[1])
+          def load(n): return json.loads((w/n).read_text())
+          def receipt(summary, expected, exit_code, output):
+              p=Path(summary['receipt']).resolve()
+              assert p.is_relative_to(Path('.grf/receipts').resolve())
+              b=p.read_bytes()
+              assert hashlib.sha256(b).hexdigest()==summary['sha256']
+              z=json.loads(b)
+              assert z['result']==summary['result']==expected and z['executed']==summary['executed']==1
+              assert z['passed']==summary['passed']==int(expected=='PASS')
+              item=z['checks'][0]
+              assert item['exit_code']==exit_code and 'error' not in item, item
+              assert output in (item.get('stdout','')+item.get('stderr','')), item
+              return z
+          init=load('init.json')
+          assert init['version']=='0.6.1' and init['acceptance']=='NOT IMPLEMENTED'
+          assert load('sign-in.json')['status']=='active'
+          initial=load('initial.json')
+          receipt(initial,'FAIL',1,'FAIL: project acceptance has not been implemented')
+          accepted=load('accepted.json')
+          receipt(accepted,'PASS',0,'PASS: synthetic addition cases 2/2')
+          complete=load('complete.json')['completion']
+          receipt(complete['receipt'],'PASS',0,'PASS: synthetic addition cases 2/2')
+          assert complete['evidence']['evidence/result.json']==hashlib.sha256(Path('evidence/result.json').read_bytes()).hexdigest()
+          final=load('sign-out.json')
+          assert final['status']=='signed-out'
+          receipt(final['final_receipt'],'PASS',0,'PASS: synthetic addition cases 2/2')
+          assert not Path('credentials').exists()
+          print('STARTER: FAIL, actual child exit=1, expected rejection')
+          print('ACCEPTANCE: PASS, actual child exit=0, synthetic addition 2/2')
+          print('COMPLETION: PASS, verified receipt and evidence hashes')
+          print('SIGN-OUT: PASS, fresh verified acceptance receipt')
+          print('FINAL: v0.6.1 public ZIP local-only end-to-end PASS; no hosted enrollment')
+          print('Final receipt SHA-256:',final['final_receipt']['sha256'])
+          PY
