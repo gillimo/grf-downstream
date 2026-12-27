@@ -1,0 +1,37 @@
+name: CrewAI public GRF example
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'examples/crewai-tool-governance/**'
+      - '.github/workflows/crewai-public-example.yml'
+permissions:
+  contents: read
+jobs:
+  public-example:
+    # Do not enroll new public projects on arbitrary forks' PRs.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify published GRF runtime
+        run: python verify_release.py
+      - name: Install pinned CrewAI dependencies
+        run: |
+          python -m pip install uv==0.13.15
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/crewAIInc/crewAI.git "$RUNNER_TEMP/crewai-reference"
+          git -C "$RUNNER_TEMP/crewai-reference" sparse-checkout set lib .github
+          git -C "$RUNNER_TEMP/crewai-reference" fetch --depth 1 origin 4230b2b92d6173cbbba11b6dc3044351337e1af1
+          git -C "$RUNNER_TEMP/crewai-reference" checkout --detach FETCH_HEAD
+          cd "$RUNNER_TEMP/crewai-reference"
+          uv sync --locked --package crewai --no-default-groups --python 3.12
+      - name: Verify public CLI local-only control
+        run: |
+          "$RUNNER_TEMP/crewai-reference/.venv/bin/python" examples/crewai-tool-governance/demo.py --local-only --output "$RUNNER_TEMP/local-evidence.json"
+      - name: Verify actual public GRF self-enrollment and hosted admission
+        run: |
+          "$RUNNER_TEMP/crewai-reference/.venv/bin/python" examples/crewai-tool-governance/demo.py --output "$RUNNER_TEMP/hosted-evidence.json"
